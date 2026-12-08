@@ -49,11 +49,11 @@ jobs:
           xcrun simctl boot "$UDID" || true
           xcrun simctl bootstatus "$UDID" -b
           xcrun simctl install "$UDID" build/Build/Products/Debug-iphonesimulator/DemoApp.app
-          appium --address 127.0.0.1 --port 4723 --base-path / --log-level debug --log-no-colors --log-timestamp --log appium.log > appium-console.log 2>&1 &
+          appium --address 127.0.0.1 --port 4723 --base-path / --log-level info --log-no-colors --log-timestamp --log appium.log > appium-console.log 2>&1 &
           PID=$!
           trap 'kill "$PID" 2>/dev/null || true; xcrun simctl shutdown "$UDID" || true' EXIT
           python3 - <<'PY'
-          import os, json, time, urllib.request, urllib.error
+          import os, json, time, urllib.request, urllib.error, base64, struct, statistics
           opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
           base = "http://127.0.0.1:4723"
           def request(path, body=None, method=None, timeout=900):
@@ -87,6 +87,30 @@ jobs:
               request(root+"/element/"+button+"/click", {})
               assert request(root+"/element/"+counter+"/text") == "Count: 1"
               print("PASS: Appium session, WebDriverAgent, fixture tap and assertion")
+              # Bounded local regression benchmark of the synthetic fixture only.
+              # Do not save or transmit screenshots; report numeric metadata only.
+              samples = []
+              sizes = []
+              dimensions = []
+              for index in range(10):
+                  start = time.perf_counter()
+                  png = base64.b64decode(request(root+"/screenshot", timeout=30), validate=True)
+                  elapsed_ms = (time.perf_counter() - start) * 1000
+                  assert png[:8] == bytes.fromhex("89504e470d0a1a0a") and png[12:16] == b"IHDR", "Invalid PNG"
+                  width, height = struct.unpack(">II", png[16:24])
+                  assert width > 0 and height > 0
+                  samples.append(elapsed_ms)
+                  sizes.append(len(png))
+                  dimensions.append((width, height))
+                  del png
+                  print(f"Fixture screenshot {index+1}/10: {width}x{height}, {elapsed_ms:.1f} ms, {sizes[-1]} bytes", flush=True)
+              assert len(set(dimensions)) == 1, "Unexpected resolution change"
+              summary = {"count":len(samples), "width":dimensions[0][0], "height":dimensions[0][1],
+                         "mean_ms":round(statistics.mean(samples),2), "median_ms":round(statistics.median(samples),2),
+                         "min_ms":round(min(samples),2), "max_ms":round(max(samples),2),
+                         "mean_bytes":round(statistics.mean(sizes),2)}
+              print("FIXTURE_SCREENSHOT_BENCHMARK "+json.dumps(summary), flush=True)
+              print("PASS: 10 local fixture screenshot assertions")
           finally:
               request(root, method="DELETE")
           PY
