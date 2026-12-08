@@ -42,6 +42,25 @@ class ServerTests(unittest.TestCase):
             self.assertNotIn("desktop.example.test", response.text)
             self.assertNotIn("Open authorized live desktop", response.text)
 
+    def test_managed_app_embed(self):
+        with patch.dict(os.environ, {"APPETIZE_BUILD_ID": "standalone_test_fixture"}):
+            self.assertEqual(self.client.get("/").status_code, 401)
+            response = self.client.get("/", auth=self.auth)
+            self.assertEqual(response.status_code, 200)
+            self.assertIn('src="https://appetize.io/embed/standalone_test_fixture"', response.text)
+            self.assertIn("not the GitHub Runner", response.text)
+            self.assertIn("Connection not verified", response.text)
+            self.assertNotIn(server.token, response.text)
+            self.assertEqual(response.headers["cache-control"], "no-store")
+            self.assertIn("frame-src https://appetize.io", response.headers["content-security-policy"])
+
+    def test_managed_app_embed_rejects_invalid_id(self):
+        for value in ("", "https://example.test", 'bad"id', "a?token=b", "a/b"):
+            with self.subTest(value=value), patch.dict(os.environ, {"APPETIZE_BUILD_ID": value}):
+                response = self.client.get("/", auth=self.auth)
+                self.assertNotIn("<iframe", response.text)
+                self.assertIn("Live test-screen integration pending", response.text)
+
     def test_invalid_digest(self):
         headers = dict(self.headers, **{"X-SHA256": "0" * 64})
         self.assertEqual(self.client.post("/api/frame", content=PNG, headers=headers).status_code, 400)
