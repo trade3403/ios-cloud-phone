@@ -9,7 +9,7 @@ permissions:
 jobs:
   compatibility:
     runs-on: macos-15
-    timeout-minutes: 35
+    timeout-minutes: 40
     env:
       DEVELOPER_DIR: /Applications/Xcode_16.4.app/Contents/Developer
     steps:
@@ -49,14 +49,16 @@ jobs:
           xcrun simctl boot "$UDID" || true
           xcrun simctl bootstatus "$UDID" -b
           xcrun simctl install "$UDID" build/Build/Products/Debug-iphonesimulator/DemoApp.app
-          appium --address 127.0.0.1 --port 4723 --base-path / --log-level info --log-no-colors --log-timestamp --log appium.log > appium-console.log 2>&1 &
+          # Run 47991140039: WDA eventually started after the server's default 600s connection timeout.
+          # Bound this local fixture test's server timeout above its client session deadline.
+          appium --address 127.0.0.1 --port 4723 --base-path / --keep-alive-timeout 1200 --log-level info --log-no-colors --log-timestamp --log appium.log > appium-console.log 2>&1 &
           PID=$!
           trap 'kill "$PID" 2>/dev/null || true; xcrun simctl shutdown "$UDID" || true' EXIT
           python3 - <<'PY'
           import os, json, time, urllib.request, urllib.error, base64, struct, statistics
           opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
           base = "http://127.0.0.1:4723"
-          def request(path, body=None, method=None, timeout=900):
+          def request(path, body=None, method=None, timeout=1100):
               data = None if body is None else json.dumps(body).encode()
               req = urllib.request.Request(base + path, data=data, headers={"Content-Type":"application/json"}, method=method)
               try:
@@ -76,7 +78,7 @@ jobs:
           else:
               raise RuntimeError("Appium did not become ready")
           print("Creating local test session for iOS", os.environ["IOS_VERSION"], flush=True)
-          session = request("/session", {"capabilities":{"alwaysMatch":{"platformName":"iOS","appium:automationName":"XCUITest","appium:udid":os.environ["UDID"],"appium:platformVersion":os.environ["IOS_VERSION"],"appium:bundleId":"org.example.iosfixture","appium:noReset":True,"appium:isHeadless":True,"appium:simulatorStartupTimeout":300000,"appium:newCommandTimeout":120,"appium:wdaLaunchTimeout":300000,"appium:showXcodeLog":True,"appium:wdaStartupRetries":1}}})
+          session = request("/session", {"capabilities":{"alwaysMatch":{"platformName":"iOS","appium:automationName":"XCUITest","appium:udid":os.environ["UDID"],"appium:platformVersion":os.environ["IOS_VERSION"],"appium:bundleId":"org.example.iosfixture","appium:noReset":True,"appium:isHeadless":True,"appium:simulatorStartupTimeout":300000,"appium:newCommandTimeout":120,"appium:wdaLaunchTimeout":600000,"appium:showXcodeLog":True,"appium:wdaStartupRetries":1}}})
           root = "/session/" + session["sessionId"]
           try:
               def element(name):
