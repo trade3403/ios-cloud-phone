@@ -9,7 +9,9 @@ permissions:
 jobs:
   compatibility:
     runs-on: macos-15
-    timeout-minutes: 30
+    timeout-minutes: 35
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_16.4.app/Contents/Developer
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -31,7 +33,11 @@ jobs:
         working-directory: tests/ios
         run: |
           set -euo pipefail
-          UDID=$(xcrun simctl list devices available -j | python3 -c 'import json,sys; d=json.load(sys.stdin); print(next(x["udid"] for k,v in reversed(list(d["devices"].items())) if "iOS" in k for x in v if x["name"].startswith("iPhone") and x["isAvailable"]))')
+          # Run 47984214715: Xcode 16.4 was paired with iOS 26.2;
+          # Appium reset completed, then Simulator UI startup timed out at 120s.
+          # Pin the matching installed iOS 18.5 runtime for this local fixture test.
+          xcrun simctl list devices available
+          UDID=$(xcrun simctl list devices available -j | python3 -c 'import json,sys; devices=json.load(sys.stdin)["devices"].get("com.apple.CoreSimulator.SimRuntime.iOS-18-5", []); print(next(x["udid"] for x in devices if x["name"].startswith("iPhone") and x["isAvailable"]))')
           export UDID
           xcodebuild -version
           xcrun simctl list runtimes
@@ -47,14 +53,18 @@ jobs:
           PID=$!
           trap 'kill "$PID" 2>/dev/null || true; xcrun simctl shutdown "$UDID" || true' EXIT
           python3 - <<'PY'
-          import os, json, time, urllib.request, pathlib
+          import os, json, time, urllib.request, urllib.error
           opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
           base = "http://127.0.0.1:4723"
-          def request(path, body=None, method=None, timeout=600):
+          def request(path, body=None, method=None, timeout=900):
               data = None if body is None else json.dumps(body).encode()
               req = urllib.request.Request(base + path, data=data, headers={"Content-Type":"application/json"}, method=method)
-              with opener.open(req, timeout=timeout) as res:
-                  return json.load(res)["value"]
+              try:
+                  with opener.open(req, timeout=timeout) as res:
+                      return json.load(res)["value"]
+              except urllib.error.HTTPError as exc:
+                  print(f"HTTP {exc.code}: {exc.read().decode(errors='replace')}", flush=True)
+                  raise
           for attempt in range(120):
               try:
                   if request("/status", timeout=3)["ready"]:
@@ -66,7 +76,7 @@ jobs:
           else:
               raise RuntimeError("Appium did not become ready")
           print("Creating local test session for iOS", os.environ["IOS_VERSION"], flush=True)
-          session = request("/session", {"capabilities":{"alwaysMatch":{"platformName":"iOS","appium:automationName":"XCUITest","appium:udid":os.environ["UDID"],"appium:platformVersion":os.environ["IOS_VERSION"],"appium:bundleId":"org.example.iosfixture","appium:noReset":True,"appium:newCommandTimeout":120,"appium:wdaLaunchTimeout":300000,"appium:showXcodeLog":True,"appium:wdaStartupRetries":1}}})
+          session = request("/session", {"capabilities":{"alwaysMatch":{"platformName":"iOS","appium:automationName":"XCUITest","appium:udid":os.environ["UDID"],"appium:platformVersion":os.environ["IOS_VERSION"],"appium:bundleId":"org.example.iosfixture","appium:noReset":True,"appium:isHeadless":True,"appium:simulatorStartupTimeout":300000,"appium:newCommandTimeout":120,"appium:wdaLaunchTimeout":300000,"appium:showXcodeLog":True,"appium:wdaStartupRetries":1}}})
           root = "/session/" + session["sessionId"]
           try:
               def element(name):
