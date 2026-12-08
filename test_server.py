@@ -32,6 +32,29 @@ class ServerTests(unittest.TestCase):
         self.assertEqual(self.client.post("/api/frame", content=PNG).status_code, 401)
         self.assertEqual(self.client.get("/api/frame").status_code, 401)
 
+    def test_remote_portal_is_not_configured_by_default(self):
+        with patch.dict(os.environ, {"REMOTE_VIEW_URL": ""}):
+            response = self.client.get("/", auth=self.auth)
+            self.assertEqual(response.status_code, 200)
+            self.assertIn("Live desktop: not configured", response.text)
+            self.assertNotIn("Open authorized live desktop", response.text)
+
+    def test_remote_portal_requires_viewer_auth(self):
+        with patch.dict(os.environ, {"REMOTE_VIEW_URL": "https://desktop.example.test/view"}):
+            self.assertEqual(self.client.get("/").status_code, 401)
+            response = self.client.get("/", auth=self.auth)
+            self.assertIn('href="https://desktop.example.test/view"', response.text)
+            self.assertIn('rel="noopener noreferrer"', response.text)
+            self.assertIn("Connection is not verified", response.text)
+
+    def test_remote_portal_rejects_insecure_urls(self):
+        for url in ("http://desktop.example.test", "javascript:alert(1)",
+                    "https://user:pass@desktop.example.test", "https://desktop.example.test/?token=secret",
+                    "https://desktop.example.test/#secret", "https://desktop.example.test:invalid"):
+            with self.subTest(url=url), patch.dict(os.environ, {"REMOTE_VIEW_URL": url}):
+                self.assertIsNone(server.remote_view_url())
+                self.assertNotIn("Open authorized live desktop", self.client.get("/", auth=self.auth).text)
+
     def test_invalid_digest(self):
         headers = dict(self.headers, **{"X-SHA256": "0" * 64})
         self.assertEqual(self.client.post("/api/frame", content=PNG, headers=headers).status_code, 400)
