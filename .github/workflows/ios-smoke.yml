@@ -1,0 +1,41 @@
+name: iOS simulator smoke test
+on:
+  push:
+    paths:
+      - '.github/workflows/ios-smoke.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  smoke:
+    runs-on: macos-15
+    timeout-minutes: 20
+    steps:
+      - name: Boot available iPhone
+        shell: bash
+        run: |
+          set -euo pipefail
+          xcodebuild -version
+          xcrun simctl list devices available -j > devices.json
+          UDID=$(python3 -c 'import json; d=json.load(open("devices.json")); print(next(x["udid"] for k,v in reversed(list(d["devices"].items())) if "iOS" in k for x in v if x["name"].startswith("iPhone") and x["isAvailable"]))')
+          echo "SIM_UDID=$UDID" >> "$GITHUB_ENV"
+          xcrun simctl boot "$UDID"
+          xcrun simctl bootstatus "$UDID" -b
+          mkdir -p evidence
+          xcrun simctl io "$UDID" screenshot evidence/iphone.png
+          shasum -a 256 evidence/iphone.png | tee evidence/sha256.txt
+      - name: HTTPS connectivity probe
+        run: |
+          curl --connect-timeout 10 --max-time 20 --silent --show-error --output /dev/null --write-out 'HTTP %{http_code}; TLS verify %{ssl_verify_result}; total %{time_total}s\n' https://mac.test.aikissgo.com/api/health | tee evidence/https.txt
+        shell: bash
+      - name: Upload test evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ios-smoke-evidence
+          path: evidence/
+          retention-days: 3
+      - name: Shutdown
+        if: always()
+        run: |
+          if [ -n "${SIM_UDID:-}" ]; then xcrun simctl shutdown "$SIM_UDID" || true; fi
