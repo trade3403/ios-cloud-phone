@@ -1,0 +1,54 @@
+"""Offline ASGI tests using synthetic image data, never real device screens."""
+import base64
+import hashlib
+import os
+import unittest
+from unittest.mock import patch
+
+os.environ["PHONE_TOKEN"] = "local-test-only-" + "x" * 40
+from fastapi.testclient import TestClient
+import server
+
+PNG = base64.b64decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aFZkAAAAASUVORK5CYII=")
+DIGEST = hashlib.sha256(PNG).hexdigest()
+
+class ServerTests(unittest.TestCase):
+    def setUp(self):
+        server.frame = None
+        server.updated = 0.0
+        self.client = TestClient(server.app)
+        self.auth = ("viewer", server.token)
+        self.headers = {"Authorization": "Bearer " + server.token, "X-SHA256": DIGEST}
+
+    def tearDown(self):
+        self.client.close()
+
+    def test_initially_offline(self):
+        self.assertFalse(self.client.get("/api/health").json()["online"])
+        self.assertEqual(self.client.get("/api/frame", auth=self.auth).status_code, 404)
+
+    def test_requires_auth(self):
+        self.assertEqual(self.client.get("/").status_code, 401)
+        self.assertEqual(self.client.post("/api/frame", content=PNG).status_code, 401)
+        self.assertEqual(self.client.get("/api/frame").status_code, 401)
+
+    def test_invalid_digest(self):
+        headers = dict(self.headers, **{"X-SHA256": "0" * 64})
+        self.assertEqual(self.client.post("/api/frame", content=PNG, headers=headers).status_code, 400)
+        self.assertFalse(self.client.get("/api/health").json()["online"])
+
+    def test_roundtrip_and_expiry(self):
+        with patch.object(server.time, "monotonic", return_value=100.0):
+            response = self.client.post("/api/frame", content=PNG, headers=self.headers)
+            self.assertEqual(response.status_code, 200)
+            self.assertEqual(response.json()["sha256"], DIGEST)
+            self.assertTrue(self.client.get("/api/health").json()["online"])
+            image = self.client.get("/api/frame", auth=self.auth)
+            self.assertEqual(image.content, PNG)
+            self.assertEqual(image.headers["content-type"], "image/png")
+        with patch.object(server.time, "monotonic", return_value=116.0):
+            self.assertFalse(self.client.get("/api/health").json()["online"])
+            self.assertEqual(self.client.get("/api/frame", auth=self.auth).status_code, 404)
+
+if __name__ == "__main__":
+    unittest.main()
